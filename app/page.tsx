@@ -2,15 +2,12 @@
 
 import Link from "next/link";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db } from "@/lib/db";
+import { db, getActiveEvent } from "@/lib/db";
 import { ContactRow } from "@/components/ContactRow";
 import { SyncBadge } from "@/components/SyncBadge";
 
 export default function Home() {
-  const activeEvent = useLiveQuery(async () => {
-    const id = (await db.settings.get("activeEventId"))?.value;
-    return id ? (await db.events.get(id)) ?? null : null;
-  });
+  const activeEvent = useLiveQuery(getActiveEvent);
   const drafts = useLiveQuery(() =>
     db.contacts.where("status").equals("draft").filter((c) => !c.deleted).count(),
   );

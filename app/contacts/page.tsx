@@ -3,7 +3,7 @@
 import { Suspense, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useLiveQuery } from "dexie-react-hooks";
-import { contactMatches, db, type Warmth } from "@/lib/db";
+import { contactMatches, db, listEvents, type Warmth } from "@/lib/db";
 import { ContactRow } from "@/components/ContactRow";
 
 export default function ContactsPage() {
@@ -26,7 +26,7 @@ function Contacts() {
   const contacts = useLiveQuery(() =>
     db.contacts.orderBy("createdAt").reverse().filter((c) => !c.deleted).toArray(),
   );
-  const events = useLiveQuery(() => db.events.orderBy("createdAt").reverse().toArray());
+  const events = useLiveQuery(listEvents);
   const eventName = useMemo(() => new Map(events?.map((e) => [e.id, e.name])), [events]);
   const allTags = useMemo(
     () => [...new Set(contacts?.flatMap((c) => c.tags) ?? [])].sort(),

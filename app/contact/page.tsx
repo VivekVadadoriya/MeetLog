@@ -8,14 +8,17 @@ import {
   addMedia,
   db,
   deleteContact,
+  deleteMedia,
+  listEvents,
   SUGGESTED_TAGS,
   updateContact,
   type Contact,
   type Media,
   type Warmth,
 } from "@/lib/db";
-import { compressImage } from "@/lib/image";
-import { Avatar, BlobImg } from "@/components/Avatar";
+import { compressCard, compressImage } from "@/lib/image";
+import { Avatar, BlobAudio, BlobImg } from "@/components/Avatar";
+import { VoiceButton } from "@/components/VoiceButton";
 
 export default function ContactPage() {
   return (
@@ -47,8 +50,11 @@ type TextField = keyof Pick<
 
 function ContactProfile({ c }: { c: Contact }) {
   const router = useRouter();
-  const events = useLiveQuery(() => db.events.orderBy("createdAt").reverse().toArray());
-  const media = useLiveQuery(() => db.media.where({ contactId: c.id }).toArray(), [c.id]);
+  const events = useLiveQuery(listEvents);
+  const media = useLiveQuery(
+    () => db.media.where({ contactId: c.id }).filter((m) => !m.deleted).sortBy("createdAt"),
+    [c.id],
+  );
   const fileRef = useRef<HTMLInputElement>(null);
   const [newTag, setNewTag] = useState("");
 
@@ -59,7 +65,7 @@ function ContactProfile({ c }: { c: Contact }) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    await addMedia(c.id, "photo", await compressImage(file).catch(() => file));
+    await addMedia(c.id, { kind: "photo", blob: await compressImage(file).catch(() => file) });
   }
 
   function toggleTag(t: string) {
@@ -119,11 +125,11 @@ function ContactProfile({ c }: { c: Contact }) {
             {events?.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
           </select>
         </Row>
-        <Row label="How we met / what we talked about"><Input field="howWeMet" c={c} multiline /></Row>
+        <Row label="How we met / what we talked about"><Input field="howWeMet" c={c} multiline voice /></Row>
         <Row label="They need"><Input field="theyNeed" c={c} multiline /></Row>
         <Row label="I can offer"><Input field="iCanOffer" c={c} multiline /></Row>
         <Row label="I promised"><Input field="promise" c={c} multiline placeholder="Send deck, intro to X… (or leave blank = no action)" /></Row>
-        <Row label="Notes"><Input field="notes" c={c} multiline /></Row>
+        <Row label="Notes"><Input field="notes" c={c} multiline voice /></Row>
         <div>
           <span className="label">Warmth</span>
           <div className="grid grid-cols-3 gap-2">
@@ -174,13 +180,7 @@ function ContactProfile({ c }: { c: Contact }) {
         <Row label="Website"><Input field="website" c={c} type="url" /></Row>
       </Section>
 
-      {media && media.length > 0 && (
-        <Section title="Photos">
-          <div className="grid grid-cols-3 gap-2">
-            {media.map((m) => <MediaThumb key={m.id} m={m} />)}
-          </div>
-        </Section>
-      )}
+      <MediaSection c={c} media={media ?? []} />
 
       <div className="flex justify-between pt-4 text-sm">
         {c.status === "complete" ? (
@@ -203,17 +203,41 @@ function ContactProfile({ c }: { c: Contact }) {
   );
 }
 
-/** Text input that saves to the phone when you leave the field. */
-function Input({
-  field, c, multiline, className, ...rest
-}: {
+type InputProps = {
   field: TextField;
   c: Contact;
   multiline?: boolean;
+  voice?: boolean;
   className?: string;
   placeholder?: string;
   type?: string;
-}) {
+};
+
+/**
+ * Text input that saves to the phone when you leave the field. Re-keyed on the
+ * stored value so voice input or a sync from another device shows up.
+ */
+function Input({ voice, ...props }: InputProps) {
+  const { c, field } = props;
+  return (
+    <>
+      <InputBox key={c[field] ?? ""} {...props} />
+      {voice && (
+        <div className="mt-2">
+          <VoiceButton
+            onText={async (t) => {
+              const cur = (await db.contacts.get(c.id))?.[field];
+              await updateContact(c.id, { [field]: cur ? `${cur} ${t}` : t });
+            }}
+            onAudio={(blob) => addMedia(c.id, { kind: "voice", blob })}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+function InputBox({ field, c, multiline, className, ...rest }: Omit<InputProps, "voice">) {
   const [value, setValue] = useState(c[field] ?? "");
   const commit = () => {
     const v = value.trim();
@@ -260,8 +284,126 @@ function Action({ href, children }: { href: string; children: React.ReactNode })
   );
 }
 
-function MediaThumb({ m }: { m: Media }) {
-  return <BlobImg blob={m.blob} className="aspect-square w-full rounded-xl object-cover" />;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+function MediaSection({ c, media }: { c: Contact; media: Media[] }) {
+  const photoRef = useRef<HTMLInputElement>(null);
+  const cardRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [viewing, setViewing] = useState<Media>();
+  const [error, setError] = useState<string>();
+
+  const images = media.filter((m) => m.kind === "photo" || m.kind === "card");
+  const voices = media.filter((m) => m.kind === "voice");
+  const docs = media.filter((m) => m.kind === "doc");
+
+  async function onImage(e: React.ChangeEvent<HTMLInputElement>, kind: "photo" | "card") {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const blob = await (kind === "card" ? compressCard(file) : compressImage(file)).catch(() => file);
+    await addMedia(c.id, { kind, blob });
+  }
+
+  async function onFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = [...(e.target.files ?? [])];
+    e.target.value = "";
+    setError(undefined);
+    const tooBig = files.filter((f) => f.size > MAX_FILE_BYTES);
+    if (tooBig.length) setError(`Skipped (over 25 MB): ${tooBig.map((f) => f.name).join(", ")}`);
+    for (const f of files.filter((f) => f.size <= MAX_FILE_BYTES)) {
+      await addMedia(c.id, { kind: "doc", blob: f, fileName: f.name });
+    }
+  }
+
+  async function remove(m: Media, what: string) {
+    if (!confirm(`Delete this ${what}?`)) return;
+    await deleteMedia(m.id);
+    setViewing(undefined);
+  }
+
+  return (
+    <Section title="Photos & files">
+      <input ref={photoRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => onImage(e, "photo")} />
+      <input ref={cardRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => onImage(e, "card")} />
+      <input ref={fileRef} type="file" multiple className="hidden" onChange={onFiles} />
+      <div className="grid grid-cols-3 gap-2">
+        <button className="btn-ghost px-2 py-2 text-sm" onClick={() => photoRef.current?.click()}>+ Photo</button>
+        <button className="btn-ghost px-2 py-2 text-sm" onClick={() => cardRef.current?.click()}>+ Card</button>
+        <button className="btn-ghost px-2 py-2 text-sm" onClick={() => fileRef.current?.click()}>+ File</button>
+      </div>
+      {error && <p className="text-sm text-red-600">{error}</p>}
+
+      {images.length > 0 && (
+        <div className="grid grid-cols-3 gap-2">
+          {images.map((m) => (
+            <button key={m.id} className="relative" onClick={() => setViewing(m)}>
+              <BlobImg blob={m.blob} className="aspect-square w-full rounded-xl object-cover" />
+              {m.kind === "card" && (
+                <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 text-[11px] font-semibold text-white">card</span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {voices.map((m) => (
+        <div key={m.id} className="card flex items-center gap-2 p-2">
+          <BlobAudio blob={m.blob} className="h-10 min-w-0 flex-1" />
+          <button className="px-2 text-slate-400" aria-label="Delete voice clip" onClick={() => remove(m, "voice clip")}>✕</button>
+        </div>
+      ))}
+
+      {docs.map((m) => (
+        <div key={m.id} className="card flex items-center gap-3 p-3">
+          <span className="rounded-lg bg-slate-100 px-2 py-1 text-xs font-bold uppercase text-slate-500 dark:bg-slate-800">
+            {m.fileName?.split(".").pop()?.slice(0, 4) || "file"}
+          </span>
+          <button className="min-w-0 flex-1 text-left" onClick={() => openBlob(m.blob, m.fileName)}>
+            <div className="truncate text-sm font-medium">{m.fileName ?? "Attachment"}</div>
+            <div className="text-xs text-slate-500">{formatBytes(m.blob.size)} · tap to open</div>
+          </button>
+          <button className="px-2 text-slate-400" aria-label="Delete file" onClick={() => remove(m, "file")}>✕</button>
+        </div>
+      ))}
+
+      {viewing && (
+        <div className="fixed inset-0 z-40 flex flex-col bg-black/95" onClick={() => setViewing(undefined)}>
+          <div className="flex justify-between p-4 pt-[max(1rem,env(safe-area-inset-top))] text-white">
+            <button onClick={() => setViewing(undefined)}>✕ Close</button>
+            <button
+              className="text-red-400"
+              onClick={(e) => {
+                e.stopPropagation();
+                remove(viewing, viewing.kind === "card" ? "card photo" : "photo");
+              }}
+            >
+              Delete
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center p-2">
+            <BlobImg blob={viewing.blob} className="max-h-full max-w-full object-contain" />
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function openBlob(blob: Blob, name?: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name ?? "attachment";
+  a.rel = "noopener";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function normalizeUrl(v: string, prefix: string) {

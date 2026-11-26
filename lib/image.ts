@@ -37,3 +37,6 @@ function toJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
     ),
   );
 }
+
+/** Business cards keep more resolution so small print stays readable. */
+export const compressCard = (file: Blob) => compressImage(file, { maxSide: 1800, targetBytes: 400_000 });

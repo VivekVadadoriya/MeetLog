@@ -111,6 +111,7 @@ async function pushEvents() {
         type: e.type,
         created_at: iso(e.createdAt),
         updated_at: iso(e.updatedAt),
+        deleted_at: e.deleted ? iso(e.updatedAt) : null,
       })),
     ),
   );
@@ -268,11 +269,26 @@ const EXT: Record<string, string> = {
   "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "application/pdf": "pdf",
 };
 
+function extFor(m: Media) {
+  const fromName = m.fileName?.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toLowerCase();
+  return fromName ?? EXT[m.blob.type.split(";")[0]] ?? "bin";
+}
+
 async function pushMedia(uid: string) {
   const dirty = await db.media.where("dirty").equals(1).toArray();
   for (const m of dirty) {
-    const type = m.blob.type || "image/jpeg";
-    const path = `${uid}/${m.contactId}/${m.id}.${EXT[type] ?? "bin"}`;
+    if (m.deleted) {
+      // older rows may not know their storage path locally; ask the server
+      const rows = check(
+        await supabase.from("media").update({ deleted_at: new Date().toISOString() }).eq("id", m.id).select("storage_path"),
+      ) as { storage_path: string }[];
+      const path = m.storagePath ?? rows[0]?.storage_path;
+      if (path) check(await supabase.storage.from(MEDIA_BUCKET).remove([path]));
+      await db.media.delete(m.id);
+      continue;
+    }
+    const type = m.blob.type || "application/octet-stream";
+    const path = `${uid}/${m.contactId}/${m.id}.${extFor(m)}`;
     check(
       await supabase.storage.from(MEDIA_BUCKET).upload(path, m.blob, { upsert: true, contentType: type }),
     );
@@ -282,15 +298,23 @@ async function pushMedia(uid: string) {
         contact_id: m.contactId,
         kind: m.kind,
         storage_path: path,
+        file_name: m.fileName ?? null,
+        mime_type: type,
+        size_bytes: m.blob.size,
         created_at: iso(m.createdAt),
       }),
     );
-    await db.media.update(m.id, { dirty: 0 });
+    await db.transaction("rw", db.media, async () => {
+      const cur = await db.media.get(m.id);
+      if (!cur) return;
+      // if it was deleted mid-upload, keep it dirty so the delete syncs next run
+      await db.media.update(m.id, cur.deleted ? { storagePath: path } : { storagePath: path, dirty: 0 });
+    });
   }
 }
 
 type MediaRow = {
-  id: string; contact_id: string; kind: Media["kind"]; storage_path: string;
+  id: string; contact_id: string; kind: Media["kind"]; storage_path: string; file_name: string | null;
   created_at: string; deleted_at: string | null; synced_at: string;
 };
 
@@ -299,7 +323,7 @@ async function pullMedia() {
   for (;;) {
     const since = await getCursor("media");
     const rows = check(
-      await supabase.from("media").select("id,contact_id,kind,storage_path,created_at,deleted_at,synced_at")
+      await supabase.from("media").select("id,contact_id,kind,storage_path,file_name,created_at,deleted_at,synced_at")
         .gt("synced_at", since).order("synced_at").limit(100),
     ) as MediaRow[];
     if (!rows.length) return;
@@ -309,7 +333,8 @@ async function pullMedia() {
       } else if (!(await db.media.get(r.id))) {
         const blob = check(await supabase.storage.from(MEDIA_BUCKET).download(r.storage_path)) as Blob;
         await db.media.put({
-          id: r.id, contactId: r.contact_id, kind: r.kind, blob, createdAt: ms(r.created_at), dirty: 0,
+          id: r.id, contactId: r.contact_id, kind: r.kind, blob, fileName: orUndef(r.file_name),
+          storagePath: r.storage_path, createdAt: ms(r.created_at), dirty: 0,
         });
       }
       // advance per row so a failed download resumes here next time

@@ -3,7 +3,7 @@
  * - Build assets (/_next/static, icons): cache-first; they are content-hashed.
  * Data never goes through here: it lives in IndexedDB on the phone.
  */
-const VERSION = "v2";
+const VERSION = "v3";
 const PAGE_CACHE = `meetlog-pages-${VERSION}`;
 const ASSET_CACHE = `meetlog-assets-${VERSION}`;
 const ROUTES = ["/", "/capture", "/contacts", "/contact", "/events", "/account"];

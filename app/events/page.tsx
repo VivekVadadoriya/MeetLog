@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, newId, setActiveEventId, type EventType } from "@/lib/db";
+import { db, deleteEvent, listEvents, newId, setActiveEventId, type EventType, type MeetEvent } from "@/lib/db";
 
 export default function Events() {
-  const events = useLiveQuery(() => db.events.orderBy("createdAt").reverse().toArray());
+  const events = useLiveQuery(listEvents);
   const activeId = useLiveQuery(async () => (await db.settings.get("activeEventId"))?.value ?? "");
   const counts = useLiveQuery(async () => {
     const m = new Map<string, number>();
@@ -54,9 +54,14 @@ export default function Events() {
               </div>
               <div className="mt-2 flex items-center justify-between text-sm">
                 {active ? <span className="font-semibold text-indigo-600">● Active now</span> : <span />}
-                <Link href={`/contacts?event=${e.id}`} className="text-indigo-600">
-                  {counts?.get(e.id) ?? 0} people ›
-                </Link>
+                <div className="flex items-center gap-4">
+                  <button className="text-slate-400" onClick={() => confirmDelete(e, counts?.get(e.id) ?? 0)}>
+                    Delete
+                  </button>
+                  <Link href={`/contacts?event=${e.id}`} className="text-indigo-600">
+                    {counts?.get(e.id) ?? 0} people ›
+                  </Link>
+                </div>
               </div>
             </div>
           );
@@ -64,6 +69,14 @@ export default function Events() {
       </div>
     </div>
   );
+}
+
+async function confirmDelete(e: MeetEvent, people: number) {
+  const msg =
+    people > 0
+      ? `Delete "${e.name}"?\n\nThe ${people} ${people === 1 ? "person" : "people"} you met there stay in your contacts; only the event tag is removed.`
+      : `Delete "${e.name}"?`;
+  if (confirm(msg)) await deleteEvent(e.id);
 }
 
 function NewEventForm({ onDone }: { onDone: () => void }) {

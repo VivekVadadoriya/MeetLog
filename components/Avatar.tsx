@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 /** Photo-first everywhere (plan §4.4). Falls back to initials. */
 export function Avatar({ contactId, name, size = 56 }: { contactId: string; name: string; size?: number }) {
   const photo = useLiveQuery(
-    () => db.media.where({ contactId }).filter((m) => m.kind === "photo").first(),
+    () => db.media.where({ contactId }).filter((m) => m.kind === "photo" && !m.deleted).first(),
     [contactId],
   );
   const initials = name
@@ -39,4 +39,17 @@ export function BlobImg({ blob, className, alt = "" }: { blob: Blob; className?:
   }, [blob]);
   // eslint-disable-next-line @next/next/no-img-element
   return <img ref={ref} alt={alt} className={className} />;
+}
+
+/** <audio> backed by a Blob (voice notes). */
+export function BlobAudio({ blob, className }: { blob: Blob; className?: string }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const url = URL.createObjectURL(blob);
+    el.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  return <audio ref={ref} controls preload="metadata" className={className} />;
 }

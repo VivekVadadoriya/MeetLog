@@ -48,6 +48,7 @@ export interface MeetEvent {
   createdAt: number;
   updatedAt: number;
   dirty: 0 | 1;
+  deleted?: 0 | 1;
 }
 
 export type MediaKind = "photo" | "card" | "voice" | "doc";
@@ -57,8 +58,19 @@ export interface Media {
   contactId: string;
   kind: MediaKind;
   blob: Blob;
+  /** Original file name, for attachments. */
+  fileName?: string;
+  /** Set once uploaded; needed to remove the file from storage on delete. */
+  storagePath?: string;
   createdAt: number;
   dirty: 0 | 1;
+  deleted?: 0 | 1;
+}
+
+export interface NewMedia {
+  kind: MediaKind;
+  blob: Blob;
+  fileName?: string;
 }
 
 export interface Setting {
@@ -104,7 +116,7 @@ export async function setActiveEventId(id: string | undefined) {
 
 export async function createContact(
   input: Partial<Contact> & { name: string },
-  photo?: Blob,
+  media: NewMedia[] = [],
 ): Promise<string> {
   const now = Date.now();
   const id = newId();
@@ -119,15 +131,8 @@ export async function createContact(
       updatedAt: now,
       dirty: 1,
     });
-    if (photo) {
-      await db.media.add({
-        id: newId(),
-        contactId: id,
-        kind: "photo",
-        blob: photo,
-        createdAt: now,
-        dirty: 1,
-      });
+    for (const m of media) {
+      await db.media.add({ ...m, id: newId(), contactId: id, createdAt: now, dirty: 1 });
     }
   });
   return id;
@@ -137,14 +142,45 @@ export async function updateContact(id: string, changes: Partial<Contact>) {
   await db.contacts.update(id, { ...changes, updatedAt: Date.now(), dirty: 1 });
 }
 
-export async function addMedia(contactId: string, kind: MediaKind, blob: Blob) {
-  await db.media.add({
-    id: newId(),
-    contactId,
-    kind,
-    blob,
-    createdAt: Date.now(),
-    dirty: 1,
+export async function addMedia(contactId: string, m: NewMedia) {
+  await db.media.add({ ...m, id: newId(), contactId, createdAt: Date.now(), dirty: 1 });
+}
+
+/** Never uploaded → just drop it. Uploaded → soft delete so sync removes it from the cloud. */
+export async function deleteMedia(id: string) {
+  const m = await db.media.get(id);
+  if (!m) return;
+  if (m.dirty && !m.storagePath) await db.media.delete(id);
+  else await db.media.update(id, { deleted: 1, dirty: 1 });
+}
+
+/** Non-deleted events, newest first. */
+export function listEvents() {
+  return db.events.orderBy("createdAt").reverse().filter((e) => !e.deleted).toArray();
+}
+
+export async function getActiveEvent() {
+  const id = await getActiveEventId();
+  const e = id ? await db.events.get(id) : undefined;
+  return e && !e.deleted ? e : null;
+}
+
+/**
+ * Delete an event. People met there are kept; they just lose the event tag.
+ */
+export async function deleteEvent(id: string) {
+  const now = Date.now();
+  await db.transaction("rw", db.events, db.contacts, db.settings, async () => {
+    await db.events.update(id, { deleted: 1, dirty: 1, updatedAt: now });
+    await db.contacts
+      .where("metEventId")
+      .equals(id)
+      .modify((c) => {
+        delete c.metEventId;
+        c.updatedAt = now;
+        c.dirty = 1;
+      });
+    if ((await getActiveEventId()) === id) await setActiveEventId(undefined);
   });
 }
 

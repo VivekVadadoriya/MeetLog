@@ -14,8 +14,8 @@ export default function Account() {
   const sync = useSyncState();
   const counts = useLiveQuery(async () => ({
     contacts: await db.contacts.filter((c) => !c.deleted).count(),
-    events: await db.events.count(),
-    photos: await db.media.count(),
+    events: await db.events.filter((e) => !e.deleted).count(),
+    files: await db.media.filter((m) => !m.deleted).count(),
     pending:
       (await db.contacts.where("dirty").equals(1).count()) +
       (await db.events.where("dirty").equals(1).count()) +
@@ -55,7 +55,7 @@ export default function Account() {
         <div className="grid grid-cols-3 text-center">
           <Stat n={counts?.contacts} label="people" />
           <Stat n={counts?.events} label="events" />
-          <Stat n={counts?.photos} label="photos" />
+          <Stat n={counts?.files} label="photos & files" />
         </div>
         <div className="text-sm">
           {counts?.pending ? (
