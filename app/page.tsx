@@ -1,69 +1,77 @@
-import Image from "next/image";
+"use client";
+
+import Link from "next/link";
+import { useLiveQuery } from "dexie-react-hooks";
+import { db } from "@/lib/db";
+import { ContactRow } from "@/components/ContactRow";
+import { SyncBadge } from "@/components/SyncBadge";
 
 export default function Home() {
+  const activeEvent = useLiveQuery(async () => {
+    const id = (await db.settings.get("activeEventId"))?.value;
+    return id ? (await db.events.get(id)) ?? null : null;
+  });
+  const drafts = useLiveQuery(() =>
+    db.contacts.where("status").equals("draft").filter((c) => !c.deleted).count(),
+  );
+  const recent = useLiveQuery(() =>
+    db.contacts.orderBy("createdAt").reverse().filter((c) => !c.deleted).limit(5).toArray(),
+  );
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+    <div className="space-y-5">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-bold">MeetLog</h1>
+        <SyncBadge />
+      </header>
+
+      {activeEvent === undefined ? null : activeEvent ? (
+        <Link href="/events" className="card block border-indigo-200 bg-indigo-50 p-4 dark:border-indigo-900 dark:bg-indigo-950/50">
+          <div className="text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">Active event</div>
+          <div className="text-lg font-semibold">{activeEvent.name}</div>
+          <div className="text-sm text-slate-500">
+            {[activeEvent.eventDate, activeEvent.venue, activeEvent.city].filter(Boolean).join(" · ") || "New people get tagged with this event"}
+          </div>
+        </Link>
+      ) : (
+        <Link href="/events" className="card block border-dashed p-4 text-slate-500">
+          No active event. <span className="font-semibold text-indigo-600">Create or pick one</span> so new people get tagged automatically.
+        </Link>
+      )}
+
+      <Link href="/capture" className="btn-primary w-full py-5 text-lg">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        Add person
+      </Link>
+
+      {!!drafts && (
+        <Link href="/contacts?tab=draft" className="card flex items-center justify-between p-4">
+          <div>
+            <div className="font-semibold">Needs details</div>
+            <div className="text-sm text-slate-500">Fill these in tonight while you still remember</div>
+          </div>
+          <span className="rounded-full bg-amber-500 px-3 py-1 text-sm font-bold text-white">{drafts}</span>
+        </Link>
+      )}
+
+      {recent && recent.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">Recently added</h2>
+          <div className="card divide-y divide-slate-100 overflow-hidden dark:divide-slate-800">
+            {recent.map((c) => (
+              <ContactRow key={c.id} c={c} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {recent && recent.length === 0 && (
+        <p className="pt-6 text-center text-slate-500">
+          Nobody here yet. Tap <b>Add person</b> right after your next conversation.
+        </p>
+      )}
     </div>
   );
 }

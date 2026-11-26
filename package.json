@@ -1,5 +1,5 @@
 {
-  "name": "scaffold",
+  "name": "meetlog",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -9,6 +9,9 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^4.4.0",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0"

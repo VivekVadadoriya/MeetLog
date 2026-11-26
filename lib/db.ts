@@ -1,0 +1,178 @@
+import Dexie, { type EntityTable } from "dexie";
+
+/**
+ * Local-first store. IndexedDB on the phone is the source of truth so that
+ * saving never waits for the network. `dirty` marks rows that still need to
+ * be pushed to Supabase (Step 2: sync).
+ */
+
+export type Warmth = "cold" | "warm" | "close";
+export type ContactStatus = "draft" | "complete";
+export type EventType = "expo" | "meetup" | "conference" | "other";
+
+export interface Contact {
+  id: string;
+  name: string;
+  role?: string;
+  company?: string;
+  city?: string;
+  phone?: string;
+  email?: string;
+  linkedin?: string;
+  x?: string;
+  instagram?: string;
+  website?: string;
+  expertise?: string;
+  howWeMet?: string;
+  theyNeed?: string;
+  iCanOffer?: string;
+  promise?: string; // what I promised them; becomes a follow-up in V1
+  notes?: string;
+  tags: string[];
+  warmth: Warmth;
+  status: ContactStatus;
+  metEventId?: string;
+  createdAt: number;
+  updatedAt: number;
+  dirty: 0 | 1;
+  deleted?: 0 | 1;
+}
+
+export interface MeetEvent {
+  id: string;
+  name: string;
+  eventDate?: string; // yyyy-mm-dd
+  venue?: string;
+  city?: string;
+  type: EventType;
+  createdAt: number;
+  updatedAt: number;
+  dirty: 0 | 1;
+}
+
+export type MediaKind = "photo" | "card" | "voice" | "doc";
+
+export interface Media {
+  id: string;
+  contactId: string;
+  kind: MediaKind;
+  blob: Blob;
+  createdAt: number;
+  dirty: 0 | 1;
+}
+
+export interface Setting {
+  key: string;
+  value: string;
+}
+
+export const db = new Dexie("meetlog") as Dexie & {
+  contacts: EntityTable<Contact, "id">;
+  events: EntityTable<MeetEvent, "id">;
+  media: EntityTable<Media, "id">;
+  settings: EntityTable<Setting, "key">;
+};
+
+db.version(1).stores({
+  contacts: "id, name, status, metEventId, createdAt, updatedAt, dirty, *tags",
+  events: "id, eventDate, createdAt, dirty",
+  media: "id, contactId, kind, dirty",
+  settings: "key",
+});
+
+export const newId = () => crypto.randomUUID();
+
+/** The fixed starter tag set (plan §13.4): free-for-all tags become unsearchable. */
+export const SUGGESTED_TAGS = [
+  "investor",
+  "founder",
+  "hiring",
+  "client-lead",
+  "mentor",
+  "tech",
+  "design",
+];
+
+export async function getActiveEventId(): Promise<string | undefined> {
+  return (await db.settings.get("activeEventId"))?.value || undefined;
+}
+
+export async function setActiveEventId(id: string | undefined) {
+  if (id) await db.settings.put({ key: "activeEventId", value: id });
+  else await db.settings.delete("activeEventId");
+}
+
+export async function createContact(
+  input: Partial<Contact> & { name: string },
+  photo?: Blob,
+): Promise<string> {
+  const now = Date.now();
+  const id = newId();
+  await db.transaction("rw", db.contacts, db.media, async () => {
+    await db.contacts.add({
+      tags: [],
+      warmth: "cold",
+      status: "draft",
+      ...input,
+      id,
+      createdAt: now,
+      updatedAt: now,
+      dirty: 1,
+    });
+    if (photo) {
+      await db.media.add({
+        id: newId(),
+        contactId: id,
+        kind: "photo",
+        blob: photo,
+        createdAt: now,
+        dirty: 1,
+      });
+    }
+  });
+  return id;
+}
+
+export async function updateContact(id: string, changes: Partial<Contact>) {
+  await db.contacts.update(id, { ...changes, updatedAt: Date.now(), dirty: 1 });
+}
+
+export async function addMedia(contactId: string, kind: MediaKind, blob: Blob) {
+  await db.media.add({
+    id: newId(),
+    contactId,
+    kind,
+    blob,
+    createdAt: Date.now(),
+    dirty: 1,
+  });
+}
+
+/** Soft delete so the deletion can sync later. */
+export async function deleteContact(id: string) {
+  await updateContact(id, { deleted: 1 });
+}
+
+export function contactMatches(c: Contact, q: string): boolean {
+  if (!q) return true;
+  const hay = [
+    c.name,
+    c.role,
+    c.company,
+    c.city,
+    c.expertise,
+    c.howWeMet,
+    c.theyNeed,
+    c.iCanOffer,
+    c.notes,
+    c.email,
+    c.tags.join(" "),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return q
+    .toLowerCase()
+    .split(/\s+/)
+    .every((term) => hay.includes(term));
+}
