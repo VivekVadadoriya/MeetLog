@@ -2,6 +2,7 @@
 
 import { db, type Contact, type MeetEvent, type Media } from "./db";
 import { MEDIA_BUCKET, supabase } from "./supabase";
+import { compressCard, compressImage } from "./image";
 
 /**
  * Two-way sync between IndexedDB (phone) and Supabase.
@@ -287,6 +288,14 @@ async function pushMedia(uid: string) {
       await db.media.delete(m.id);
       continue;
     }
+    if (m.pending) {
+      // still being shrunk on the capture screen: don't upload the full-size original
+      if (Date.now() - m.createdAt < 60_000) continue;
+      // app was closed mid-shrink: do it here
+      const small = await (m.kind === "card" ? compressCard(m.blob) : compressImage(m.blob)).catch(() => m.blob);
+      await db.media.update(m.id, { blob: small, pending: 0 });
+      m.blob = small;
+    }
     const type = m.blob.type || "application/octet-stream";
     const path = `${uid}/${m.contactId}/${m.id}.${extFor(m)}`;
     check(
@@ -307,8 +316,9 @@ async function pushMedia(uid: string) {
     await db.transaction("rw", db.media, async () => {
       const cur = await db.media.get(m.id);
       if (!cur) return;
-      // if it was deleted mid-upload, keep it dirty so the delete syncs next run
-      await db.media.update(m.id, cur.deleted ? { storagePath: path } : { storagePath: path, dirty: 0 });
+      // deleted or replaced mid-upload → stay dirty so the next run handles it
+      const changed = cur.deleted || cur.pending || cur.blob.size !== m.blob.size;
+      await db.media.update(m.id, changed ? { storagePath: path } : { storagePath: path, dirty: 0 });
     });
   }
 }

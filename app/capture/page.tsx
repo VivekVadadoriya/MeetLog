@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { createContact, getActiveEvent, type NewMedia } from "@/lib/db";
+import { createContact, getActiveEvent, newId, replaceMediaBlob, type NewMedia } from "@/lib/db";
 import { compressCard, compressImage } from "@/lib/image";
 import { BlobImg } from "@/components/Avatar";
 import { VoiceButton } from "@/components/VoiceButton";
@@ -12,14 +12,27 @@ import { VoiceButton } from "@/components/VoiceButton";
  * Quick capture: photo, card, name, one note (typed or spoken), Save.
  * Any one of name / photo / card / voice clip is enough. Saves to the phone
  * instantly; works offline.
+ *
+ * Images are shrunk in the background. Save never waits for that: it stores the
+ * full-size original at once and swaps in the shrunk copy when it's ready.
  */
+type PendingImage = { raw: Blob; small?: Blob; task: Promise<Blob> };
+
+function shrinkInBackground(file: Blob, kind: "photo" | "card"): PendingImage {
+  const p: PendingImage = { raw: file, task: Promise.resolve(file) };
+  p.task = (kind === "card" ? compressCard(file) : compressImage(file))
+    .catch(() => file)
+    .then((b) => (p.small = b));
+  return p;
+}
+
 export default function Capture() {
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
-  const [photo, setPhoto] = useState<Blob>();
-  const [card, setCard] = useState<Blob>();
+  const [photo, setPhoto] = useState<PendingImage>();
+  const [card, setCard] = useState<PendingImage>();
   const [clips, setClips] = useState<Blob[]>([]);
-  const [busy, setBusy] = useState<"photo" | "card" | "save">();
+  const [busy, setBusy] = useState(false);
   const [savedCount, setSavedCount] = useState(0);
   const [toast, setToast] = useState<string>();
   const photoRef = useRef<HTMLInputElement>(null);
@@ -32,31 +45,35 @@ export default function Capture() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    setBusy(kind);
-    const blob = await (kind === "card" ? compressCard(file) : compressImage(file)).catch(() => file);
-    if (kind === "card") setCard(blob);
-    else setPhoto(blob);
-    setBusy(undefined);
+    const p = shrinkInBackground(file, kind);
+    if (kind === "card") setCard(p);
+    else setPhoto(p);
     if (!name) nameRef.current?.focus();
   }
 
   async function save() {
     if (!canSave) return;
-    setBusy("save");
+    setBusy(true);
     const when = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const finalName = name.trim() || `Unnamed (${when})`;
+    const images = [
+      ...(photo ? [{ kind: "photo" as const, p: photo }] : []),
+      ...(card ? [{ kind: "card" as const, p: card }] : []),
+    ].map((x) => ({ ...x, id: newId() }));
     const media: NewMedia[] = [
-      ...(photo ? [{ kind: "photo" as const, blob: photo }] : []),
-      ...(card ? [{ kind: "card" as const, blob: card }] : []),
+      ...images.map(({ kind, p, id }) => ({ id, kind, blob: p.small ?? p.raw, pending: p.small ? (0 as const) : (1 as const) })),
       ...clips.map((blob) => ({ kind: "voice" as const, blob })),
     ];
     await createContact({ name: finalName, notes: note.trim() || undefined, metEventId: activeEvent?.id }, media);
+    for (const { p, id } of images) {
+      if (!p.small) p.task.then((small) => replaceMediaBlob(id, small));
+    }
     setName("");
     setNote("");
     setPhoto(undefined);
     setCard(undefined);
     setClips([]);
-    setBusy(undefined);
+    setBusy(false);
     setSavedCount((n) => n + 1);
     setToast(`Saved ${finalName}`);
     setTimeout(() => setToast(undefined), 2000);
@@ -87,14 +104,14 @@ export default function Capture() {
           className="card flex aspect-[4/3] items-center justify-center overflow-hidden text-slate-500"
         >
           {photo ? (
-            <BlobImg blob={photo} alt="Photo" className="h-full w-full object-cover" />
+            <BlobImg blob={photo.small ?? photo.raw} alt="Photo" className="h-full w-full object-cover" />
           ) : (
             <div className="flex flex-col items-center gap-1 px-2 text-center">
               <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z" />
                 <circle cx="12" cy="13" r="4" />
               </svg>
-              <span className="text-sm font-medium">{busy === "photo" ? "Processing…" : "Photo"}</span>
+              <span className="text-sm font-medium">Photo</span>
               <span className="text-[11px] leading-tight">“Quick picture so I remember you?”</span>
             </div>
           )}
@@ -105,7 +122,7 @@ export default function Capture() {
           className="card flex aspect-[3/4] items-center justify-center overflow-hidden text-slate-500 sm:aspect-auto"
         >
           {card ? (
-            <BlobImg blob={card} alt="Business card" className="h-full w-full object-cover" />
+            <BlobImg blob={card.small ?? card.raw} alt="Business card" className="h-full w-full object-cover" />
           ) : (
             <div className="flex flex-col items-center gap-1 px-2 text-center">
               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -113,7 +130,7 @@ export default function Capture() {
                 <circle cx="8" cy="11" r="2" />
                 <path d="M5 16c.5-1.5 1.6-2 3-2s2.5.5 3 2M14 10h5M14 14h3" />
               </svg>
-              <span className="text-sm font-medium">{busy === "card" ? "Processing…" : "Card"}</span>
+              <span className="text-sm font-medium">Card</span>
             </div>
           )}
         </button>
@@ -159,7 +176,7 @@ export default function Capture() {
       </div>
 
       <div className="mt-auto pb-[env(safe-area-inset-bottom)]">
-        <button className="btn-primary w-full py-4 text-lg" disabled={!canSave || !!busy} onClick={save}>
+        <button className="btn-primary w-full py-4 text-lg" disabled={!canSave || busy} onClick={save}>
           Save
         </button>
       </div>

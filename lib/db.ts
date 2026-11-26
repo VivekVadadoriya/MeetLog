@@ -65,12 +65,16 @@ export interface Media {
   createdAt: number;
   dirty: 0 | 1;
   deleted?: 0 | 1;
+  /** Full-size camera image saved instantly; a shrunk version replaces it shortly. */
+  pending?: 0 | 1;
 }
 
 export interface NewMedia {
+  id?: string;
   kind: MediaKind;
   blob: Blob;
   fileName?: string;
+  pending?: 0 | 1;
 }
 
 export interface Setting {
@@ -132,7 +136,7 @@ export async function createContact(
       dirty: 1,
     });
     for (const m of media) {
-      await db.media.add({ ...m, id: newId(), contactId: id, createdAt: now, dirty: 1 });
+      await db.media.add({ ...m, id: m.id ?? newId(), contactId: id, createdAt: now, dirty: 1 });
     }
   });
   return id;
@@ -144,6 +148,11 @@ export async function updateContact(id: string, changes: Partial<Contact>) {
 
 export async function addMedia(contactId: string, m: NewMedia) {
   await db.media.add({ ...m, id: newId(), contactId, createdAt: Date.now(), dirty: 1 });
+}
+
+/** Swap in the shrunk image once it's ready; it then uploads instead of the original. */
+export async function replaceMediaBlob(id: string, blob: Blob) {
+  await db.media.update(id, { blob, pending: 0, dirty: 1 });
 }
 
 /** Never uploaded → just drop it. Uploaded → soft delete so sync removes it from the cloud. */
