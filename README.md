@@ -1,5 +1,8 @@
 # MeetLog
 
+> **Moved.** This project now lives in the PersonalOS repo at `apps/meetlog/`, and development continues there. This repository is archived and kept only for its history.
+
+
 Phone-first PWA for remembering people you meet at expos and meetups. Plan: [networking-memory-app-plan.md](networking-memory-app-plan.md).
 
 **Architecture:** IndexedDB (Dexie) on the phone is the source of truth, so saving never waits for the network. `lib/sync.ts` pushes and pulls changes to Supabase (Postgres + RLS, private `media` bucket). Every page is a static client page; `public/sw.js` caches them so the app opens offline. The service worker only registers in production builds.
